@@ -5,8 +5,10 @@ import hmac
 import re
 from typing import Any
 
-# Matches Indian 10-digit mobile numbers with optional +91 / 91 / 0 prefix and separators.
-_PHONE_RE = re.compile(r"(?<!\d)(?:\+?91[\s\-]?|0)?([6-9]\d{2})[\s\-]?(\d{3})[\s\-]?(\d{4})(?!\d)")
+# Matches Indian 10-digit mobile numbers with optional +91 / 91 / 0 prefix and space/dash/dot separators.
+_PHONE_RE = re.compile(
+    r"(?<!\d)(?:\+?91[\s.\-]?|0)?([6-9]\d(?:[\s.\-]?\d){8})(?!\d)"
+)
 _BEARER_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE)
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
 
@@ -64,10 +66,15 @@ def mask_address(address: str | None) -> str:
     return "[REDACTED_ADDRESS]"
 
 
+def _mask_phone_match(match: re.Match[str]) -> str:
+    digits = re.sub(r"\D", "", match.group(1))
+    return f"********{digits[-2:]}"
+
+
 def redact_text(value: str) -> str:
     """Mask bearer tokens, emails, and phone-like digit sequences in free text."""
     text = _BEARER_RE.sub(r"\1[REDACTED]", value)
-    text = _PHONE_RE.sub(r"********\3", text)
+    text = _PHONE_RE.sub(_mask_phone_match, text)
     text = _EMAIL_RE.sub("[REDACTED_EMAIL]", text)
     return text
 

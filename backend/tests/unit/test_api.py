@@ -138,20 +138,33 @@ async def test_shipments_list_detail_and_timeline(monkeypatch) -> None:
     assert tl_resp.json()["events"][0]["event_type"] == "DELIVERY_FAILED"
 
 
-async def test_eval_skeleton_endpoints_return_501() -> None:
+async def test_eval_endpoints_validate_contract_and_404_missing_conv() -> None:
     app = create_app()
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        r1 = await client.post(
-            "/api/eval/conversations",
-            json={"awb": "DLV100", "tms_api_key": "sandbox-key"},
-        )
-        r2 = await client.post(
-            "/api/eval/conversations/conv-1/messages",
-            json={"text": "Deliver tomorrow morning"},
-        )
-        r_bad = await client.post("/api/eval/conversations", json={"awb": "DLV100"})
+    fake_session = AsyncMock()
+    from app.api import eval as eval_api
 
-    assert r1.status_code == 501
-    assert r2.status_code == 501
+    async def fake_get_by_id(self, conv_id):
+        return None
+
+    from unittest.mock import patch
+
+    async def override_session():
+        yield fake_session
+
+    app.dependency_overrides[get_db_session] = override_session
+    transport = httpx.ASGITransport(app=app)
+    with patch.object(eval_api.ConversationRepository, "get_by_id", fake_get_by_id):
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            r_bad = await client.post("/api/eval/conversations", json={"awb": "DLV100"})
+            r_missing_id = await client.post(
+                "/api/eval/conversations/not-a-uuid/messages",
+                json={"text": "Deliver tomorrow morning"},
+            )
+            r_not_found = await client.post(
+                "/api/eval/conversations/00000000-0000-0000-0000-000000000001/messages",
+                json={"text": "Deliver tomorrow morning"},
+            )
+
     assert r_bad.status_code == 422  # Exact request contract validated
+    assert r_missing_id.status_code == 404
+    assert r_not_found.status_code == 404

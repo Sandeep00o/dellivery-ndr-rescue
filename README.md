@@ -2,8 +2,8 @@
 
 Production-quality delivery recovery platform foundation built for the **India AI Open — Round 2 (Forward Deployed Engineer)** challenge.
 
-> **Current milestone:** **Task 01 — Foundation + TMS Integration** only.  
-> The conversational AI rescue agent, eval harness runner, and Gurugram ops desk UI are intentionally deferred to subsequent tasks.
+> **Current milestone:** **Task 02.1 — Multilingual NDR Conversation Agent & Reliability Fixes** complete.  
+> The Gurugram ops desk UI / takeover console and background polling scheduler are deferred to subsequent tasks.
 
 ## Overview
 
@@ -130,8 +130,8 @@ Interactive OpenAPI docs: `http://localhost:8000/docs`
 | `GET /api/shipments` | Implemented | Paginated list of synced shipments (`status`, `brand`, `limit`, `offset`) |
 | `GET /api/shipments/{awb}` | Implemented | Shipment detail + associated NDR records (masked PII only) |
 | `GET /api/shipments/{awb}/timeline` | Implemented | Deduplicated chronological shipment timeline |
-| `POST /api/eval/conversations` | Skeleton (`501`) | Exact eval contract (`{"awb", "tms_api_key"}` -> `{"conversation_id", "messages"}`) |
-| `POST /api/eval/conversations/{id}/messages` | Skeleton (`501`) | Exact eval contract (`{"text"}` -> `{"messages"}`) |
+| `POST /api/eval/conversations` | Implemented | Starts persistent NDR conversation (`{"awb", "tms_api_key"}` -> `{"conversation_id", "messages"}`) |
+| `POST /api/eval/conversations/{id}/messages` | Implemented | Processes customer turn and awaits all TMS write-backs (`{"text"}` -> `{"messages"}`) |
 
 ## Sandbox Setup
 
@@ -145,13 +145,20 @@ curl -s -X POST https://d2fx6o52qv8n2b.cloudfront.net/v1/sandbox/tenants \
 
 Store the returned `api_key` in `backend/.env` as `TMS_API_KEY=...` (do not print or commit it).
 
-## Running Tests
+## Running Tests & Evaluation
 
 Standard unit + PostgreSQL integration tests (does **not** consume live TMS sandbox quota):
 
 ```bash
 cd backend
 .venv/bin/pytest -v
+```
+
+300-conversation evaluation harness (uses `GEMINI_API_KEY` if configured, otherwise deterministic fallback):
+
+```bash
+cd backend
+.venv/bin/python scripts/eval_sample_conversations.py
 ```
 
 Optional live TMS sandbox verification (makes a small handful of read-only calls against your sandbox tenant):
@@ -161,17 +168,25 @@ cd backend
 RUN_TMS_INTEGRATION_TESTS=true .venv/bin/pytest -v tests/integration/test_tms_sandbox_live.py
 ```
 
+### Latest Verified Test Results (Task 02.1)
+
+- **Pytest suite:** `105 passed, 2 skipped in 3.74s` (2 skipped = opt-in live TMS sandbox read tests)
+- **300-case benchmark (`pilot-data/sample_conversations.jsonl`):** `300/300 (100.00%)`, `0` guardrail violations
+- **18-case unseen paraphrased & adversarial evaluation:** `18/18 (100.0%)`
+- **Important disclosure:** `GEMINI_API_KEY` is **not** configured in this environment, so both evaluations ran in **deterministic fallback mode (`RuleBasedNLU`)**. Live Gemini (`gemini-helium`) accuracy, latency, and cost have **not** been measured yet.
+
 ## Current Feature Status
 
 - [x] Discovery summary (`docs/discovery.md`) grounded in pilot pack
 - [x] FastAPI backend foundation & structured PII-safe JSON logging
-- [x] PostgreSQL models & Alembic initial migration (`shipments`, `ndr_records`, `tms_operations`, `shipment_timeline_events`)
+- [x] PostgreSQL models & Alembic migrations (`0001_initial_schema`, `0002_conversation_engine`)
 - [x] Async `TMSClient` with auth, pagination, rate limiting, retries, backoff, and typed exceptions
 - [x] Idempotent write engine with `Idempotency-Key`, payload fingerprinting, and lost-response state verification
-- [x] Initial shipment/health API endpoints & `501` evaluation skeletons
-- [x] Unit, PostgreSQL integration, and opt-in live TMS sandbox tests passing
-- [ ] Conversational multilingual NDR rescue agent (next task)
-- [ ] Evaluation harness runner (next task)
+- [x] Multilingual NDR conversation engine (EN, HI, Hinglish, TA) with deterministic state machine, confirmation guards, PII masking, and outbound policy guardrails
+- [x] Live `POST /api/eval/conversations` and `POST /api/eval/conversations/{id}/messages` endpoints
+- [x] 300-conversation evaluation harness & adversarial/concurrency regression tests
+- [ ] Live Gemini NLU benchmark (requires `GEMINI_API_KEY`)
+- [ ] Live mutating TMS sandbox write smoke tests
 - [ ] NDR Desk console & human takeover UI (future task)
 - [ ] Webhook receiver + background polling scheduler (future task)
 

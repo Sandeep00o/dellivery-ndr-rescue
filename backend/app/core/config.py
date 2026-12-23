@@ -37,6 +37,15 @@ class Settings(BaseSettings):
         default=SecretStr(""),
         description="Optional HMAC secret for salting customer phone hashes.",
     )
+    gemini_api_key: SecretStr = Field(
+        default=SecretStr(""),
+        description="Gemini API key for intent extraction and multilingual replies.",
+    )
+    gemini_model: str = Field(
+        default="gemini-helium",
+        description="Gemini model ID (never use legacy 1.5/2.0/2.5 models).",
+    )
+    gemini_timeout_seconds: float = Field(default=15.0, gt=0)
     tms_timeout_seconds: float = Field(default=15.0, gt=0)
     tms_max_retries: int = Field(default=4, ge=0, le=10)
     tms_retry_base_delay_seconds: float = Field(default=0.5, ge=0)
@@ -52,6 +61,8 @@ class Settings(BaseSettings):
             "log_level": self.log_level,
             "tms_base_url": self.tms_base_url,
             "tms_api_key_configured": bool(self.tms_api_key.get_secret_value().strip()),
+            "gemini_api_key_configured": bool(self.gemini_api_key.get_secret_value().strip()),
+            "gemini_model": self.gemini_model,
             "tms_timeout_seconds": self.tms_timeout_seconds,
             "tms_max_retries": self.tms_max_retries,
             "tms_rate_limit_requests": self.tms_rate_limit_requests,
