@@ -2,7 +2,7 @@
 
 Production-quality delivery recovery platform foundation built for the **India AI Open — Round 2 (Forward Deployed Engineer)** challenge.
 
-> **Current milestone:** **Task 02.1 — Multilingual NDR Conversation Agent & Reliability Fixes** complete.  
+> **Current milestone:** **M4 — Production-Grade TMS Write-Back & Shipment Timeline** complete.  
 > The Gurugram ops desk UI / takeover console and background polling scheduler are deferred to subsequent tasks.
 
 ## Overview
@@ -129,7 +129,7 @@ Interactive OpenAPI docs: `http://localhost:8000/docs`
 | `GET /health` | Implemented | Service health, DB connectivity check, `tms_configured` boolean (no secrets exposed) |
 | `GET /api/shipments` | Implemented | Paginated list of synced shipments (`status`, `brand`, `limit`, `offset`) |
 | `GET /api/shipments/{awb}` | Implemented | Shipment detail + associated NDR records (masked PII only) |
-| `GET /api/shipments/{awb}/timeline` | Implemented | Deduplicated chronological shipment timeline |
+| `GET /api/shipments/{awb}/timeline` | Implemented | Deduplicated chronological shipment timeline with `actor`, `conversation_id`, `action_id`, and `operation_id` (PII & payment URLs redacted) |
 | `POST /api/eval/conversations` | Implemented | Starts persistent NDR conversation (`{"awb", "tms_api_key"}` -> `{"conversation_id", "messages"}`) |
 | `POST /api/eval/conversations/{id}/messages` | Implemented | Processes customer turn and awaits all TMS write-backs (`{"text"}` -> `{"messages"}`) |
 
@@ -168,25 +168,33 @@ cd backend
 RUN_TMS_INTEGRATION_TESTS=true .venv/bin/pytest -v tests/integration/test_tms_sandbox_live.py
 ```
 
-### Latest Verified Test Results (Task 02.1)
+### Latest Verified Test Results (M4)
 
-- **Pytest suite:** `105 passed, 2 skipped in 3.74s` (2 skipped = opt-in live TMS sandbox read tests)
-- **300-case benchmark (`pilot-data/sample_conversations.jsonl`):** `300/300 (100.00%)`, `0` guardrail violations
-- **18-case unseen paraphrased & adversarial evaluation:** `18/18 (100.0%)`
-- **Important disclosure:** `GEMINI_API_KEY` is **not** configured in this environment, so both evaluations ran in **deterministic fallback mode (`RuleBasedNLU`)**. Live Gemini (`gemini-helium`) accuracy, latency, and cost have **not** been measured yet.
+- **Full pytest suite (incl. live TMS sandbox):** `RUN_TMS_INTEGRATION_TESTS=true .venv/bin/pytest -v` → **`111 passed in 6.24s`** (0 failed, 0 skipped)
+  - Covers all 5 **live TMS sandbox writes** on freshly created synthetic NDRs (`POST /v1/sandbox/ndr`), exact idempotent replay (`REATTEMPT_SCHEDULED` count = 1), `payment_mode="PREPAID_PENDING"`, `RTO_CONFIRMED`, and `opted_out=True`
+- **300-case benchmark (`pilot-data/sample_conversations.jsonl`):** **`300/300 (100.00%)`**, `0` guardrail violations
+- **18-case unseen paraphrased & adversarial evaluation:** **`18/18 (100.0%)`**
+- **Important disclosure:** `GEMINI_API_KEY` is **not** configured in this environment, so both conversation evaluations ran in **deterministic fallback mode (`RuleBasedNLU`)**. Live Gemini (`gemini-helium`) accuracy, latency, and cost have **not** been measured yet.
+
+## M4 — TMS Write-Back & Shipment Timeline Behavior
+
+- **Confirmed write-backs:** `reattempt`, `address_update`, `payment_mode` (`PREPAID_PENDING`), and `rto` require explicit customer confirmation; `opt_out` (`STOP`) executes immediately with an irreversible latch on both `conversations` and `shipments`.
+- **Idempotency & lost responses:** Every write uses a deterministic `Idempotency-Key`, atomic `SELECT ... FOR UPDATE` row locking, durable `IN_FLIGHT` persistence before dispatch, and `GET /v1/shipments/{awb}` state verification (fixed to match live `PREPAID_PENDING` / `payment_link` responses).
+- **Auditable timeline (`0003_m4_shipment_timeline`):** Records `DELIVERY_FAILED`, `CONVERSATION_STARTED`, `CUSTOMER_MESSAGE`, `AGENT_RESPONSE`, `DELIVERY_SLOT_VALIDATED`/`REJECTED`, `ADDRESS_VALIDATED`/`PINCODE_REJECTED`, `CUSTOMER_CONFIRMED`, `TMS_WRITE_INITIATED`/`COMPLETED`/`FAILED`/`UNCERTAIN`, `PAYMENT_LINK_GENERATED`, `RTO_MARKED`, `CUSTOMER_OPTED_OUT`, `REMINDER_SENT`, `ESCALATED_TO_OPS`, `CONVERSATION_CLOSED_POLITELY`, and `HUMAN_INTERVENTION` (via repository helper) with `actor`, `conversation_id`, `action_id`, and `operation_id`.
+- **Redaction:** API keys, bearer tokens, phone numbers (incl. dot/space/dash grouped), emails, street addresses (`ADDRESS_UPDATED` raw `line1`), and **payment URLs** (`payment_link`, `payment_url`, free-text `https://...`) are redacted from logs, `tms_operations`, `conversation_actions`, and `shipment_timeline_events`.
 
 ## Current Feature Status
 
 - [x] Discovery summary (`docs/discovery.md`) grounded in pilot pack
-- [x] FastAPI backend foundation & structured PII-safe JSON logging
-- [x] PostgreSQL models & Alembic migrations (`0001_initial_schema`, `0002_conversation_engine`)
+- [x] FastAPI backend foundation & structured PII/URL-safe JSON logging
+- [x] PostgreSQL models & Alembic migrations (`0001_initial_schema`, `0002_conversation_engine`, `0003_m4_shipment_timeline`)
 - [x] Async `TMSClient` with auth, pagination, rate limiting, retries, backoff, and typed exceptions
-- [x] Idempotent write engine with `Idempotency-Key`, payload fingerprinting, and lost-response state verification
+- [x] Idempotent write engine with `Idempotency-Key`, payload fingerprinting, and lost-response state verification (verified live against TMS sandbox)
+- [x] Auditable chronological shipment timeline with actor & audit FK correlation
 - [x] Multilingual NDR conversation engine (EN, HI, Hinglish, TA) with deterministic state machine, confirmation guards, PII masking, and outbound policy guardrails
 - [x] Live `POST /api/eval/conversations` and `POST /api/eval/conversations/{id}/messages` endpoints
-- [x] 300-conversation evaluation harness & adversarial/concurrency regression tests
+- [x] 300-conversation evaluation harness & adversarial/concurrency/M4 regression tests
 - [ ] Live Gemini NLU benchmark (requires `GEMINI_API_KEY`)
-- [ ] Live mutating TMS sandbox write smoke tests
 - [ ] NDR Desk console & human takeover UI (future task)
 - [ ] Webhook receiver + background polling scheduler (future task)
 

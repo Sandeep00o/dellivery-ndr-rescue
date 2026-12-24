@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict
@@ -62,9 +63,13 @@ class TimelineEventResponse(BaseModel):
 
     event_type: str
     source: str
+    actor: str = "system"
     occurred_at: datetime | None = None
     description: str | None = None
     metadata_sanitized: dict[str, Any] | None = None
+    conversation_id: UUID | None = None
+    action_id: UUID | None = None
+    operation_id: UUID | None = None
     created_at: datetime
 
 

@@ -84,6 +84,7 @@ class TMSWriteUncertainError(TMSError):
         idempotency_key: str,
         operation_type: str,
         awb: str,
+        operation_id: str | None = None,
         verification_attempted: bool = False,
         verification_note: str | None = None,
         status_code: int | None = None,
@@ -101,6 +102,7 @@ class TMSWriteUncertainError(TMSError):
             had_ambiguous_attempt=had_ambiguous_attempt,
         )
         self.idempotency_key = idempotency_key
+        self.operation_id = operation_id
         self.operation_type = operation_type
         self.awb = awb
         self.verification_attempted = verification_attempted

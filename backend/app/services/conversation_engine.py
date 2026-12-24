@@ -104,6 +104,34 @@ class ConversationEngine:
             note=note,
         )
 
+    async def _record_tl(
+        self,
+        conv: Conversation,
+        event_type: str,
+        *,
+        actor: str,
+        description: str | None = None,
+        metadata: dict[str, Any] | None = None,
+        action_id: uuid.UUID | None = None,
+        operation_id: uuid.UUID | None = None,
+        source: str = "conversation",
+    ) -> None:
+        if conv.shipment_id is None:
+            return
+        await self._timeline.add_event_idempotent(
+            shipment_id=conv.shipment_id,
+            awb=conv.awb,
+            source=source,
+            actor=actor,
+            event_type=event_type,
+            occurred_at=datetime.now(tz=timezone.utc),
+            description=description,
+            metadata_sanitized=metadata,
+            conversation_id=conv.id,
+            action_id=action_id,
+            operation_id=operation_id,
+        )
+
     async def _emit_agent_message(
         self,
         conv: Conversation,
@@ -123,13 +151,20 @@ class ConversationEngine:
                 "Outbound guardrail replaced unsafe agent reply",
                 extra={"conversation_id": str(conv.id), "awb": conv.awb},
             )
-        await self._convs.add_message(
+        msg = await self._convs.add_message(
             conv.id,
             role="agent",
             text=safe_text,
             language=language,
             intent=intent,
             nlu_source=nlu_source,
+        )
+        await self._record_tl(
+            conv,
+            "AGENT_RESPONSE",
+            actor="ai",
+            description=f"Agent replied ({intent or 'message'})",
+            metadata={"message_seq": msg.seq_no, "language": language, "intent": intent},
         )
         return safe_text
 
@@ -208,6 +243,13 @@ class ConversationEngine:
             opted_out=False,
             collected_data={"brand": detail.brand},
         )
+        await self._record_tl(
+            conv,
+            "CONVERSATION_STARTED",
+            actor="ai",
+            description=f"Started rescue conversation for {reason_code}",
+            metadata={"reason_code": reason_code, "language": language},
+        )
         greeting_key = _REASON_GREETING_KEY.get(reason_code, "greeting_not_reachable")
         greeting = render_template(greeting_key, language, brand=detail.brand, awb=awb)
         sent = await self._emit_agent_message(
@@ -267,13 +309,20 @@ class ConversationEngine:
         lang = nlu.language
         conv.language = lang
 
-        await self._convs.add_message(
+        cust_msg = await self._convs.add_message(
             conv.id,
             role="customer",
             text=text,
             language=lang,
             intent=nlu.intent,
             nlu_source=nlu.source,
+        )
+        await self._record_tl(
+            conv,
+            "CUSTOMER_MESSAGE",
+            actor="customer",
+            description=f"Customer message ({nlu.intent})",
+            metadata={"message_seq": cust_msg.seq_no, "language": lang, "intent": nlu.intent},
         )
 
         brand = str((conv.collected_data or {}).get("brand") or "your")
@@ -375,7 +424,7 @@ class ConversationEngine:
                 intent="reminder",
                 nlu_source="policy",
             )
-            await self._convs.record_action(
+            rem_action = await self._convs.record_action(
                 conv.id,
                 awb=conv.awb,
                 shipment_id=conv.shipment_id,
@@ -383,6 +432,14 @@ class ConversationEngine:
                 status="succeeded",
                 payload={"reminder_no": 1},
                 completed=True,
+            )
+            await self._record_tl(
+                conv,
+                "REMINDER_SENT",
+                actor="ai",
+                description="Sent single no-reply reminder",
+                metadata={"reminder_no": 1},
+                action_id=rem_action.id,
             )
             await self._transition(
                 conv,
@@ -398,7 +455,7 @@ class ConversationEngine:
         conv.outcome = "escalated_no_reply"
         conv.closed_at = datetime.now(tz=timezone.utc)
         self._scrub_transient_address_pii(conv)
-        await self._convs.record_action(
+        esc_action = await self._convs.record_action(
             conv.id,
             awb=conv.awb,
             shipment_id=conv.shipment_id,
@@ -406,6 +463,13 @@ class ConversationEngine:
             status="succeeded",
             payload={"reason": "no_reply_after_single_reminder"},
             completed=True,
+        )
+        await self._record_tl(
+            conv,
+            "ESCALATED_TO_OPS",
+            actor="system",
+            description="No reply after single reminder; escalated to ops desk",
+            action_id=esc_action.id,
         )
         await self._transition(
             conv,
@@ -440,8 +504,16 @@ class ConversationEngine:
         tms_confirmed = False
         action_status = "succeeded"
         idem_key = None
+        op_uuid: uuid.UUID | None = None
         err_msg = None
         res_summary = None
+        await self._record_tl(
+            conv,
+            "TMS_WRITE_INITIATED",
+            actor="system",
+            description="Initiated TMS opt-out write",
+            metadata={"operation_type": "opt_out"},
+        )
         try:
             res = await self._tms.opt_out(
                 conv.awb,
@@ -449,16 +521,18 @@ class ConversationEngine:
             )
             tms_confirmed = True
             idem_key = res.idempotency_key
+            op_uuid = uuid.UUID(res.operation_id) if res.operation_id else None
             res_summary = sanitize_for_logging(res.response_data)
         except TMSWriteUncertainError as exc:
             action_status = "uncertain"
             idem_key = exc.idempotency_key
+            op_uuid = uuid.UUID(exc.operation_id) if exc.operation_id else None
             err_msg = str(exc)
         except TMSError as exc:
             action_status = "failed"
             err_msg = exc.message
 
-        await self._convs.record_action(
+        opt_action = await self._convs.record_action(
             conv.id,
             awb=conv.awb,
             shipment_id=conv.shipment_id,
@@ -470,6 +544,25 @@ class ConversationEngine:
             error_message=err_msg,
             completed=tms_confirmed,
         )
+        await self._record_tl(
+            conv,
+            "CUSTOMER_OPTED_OUT",
+            actor="customer",
+            description=f"Customer sent STOP (TMS status: {action_status})",
+            metadata={"tms_status": action_status, "idempotency_key": idem_key},
+            action_id=opt_action.id,
+            operation_id=op_uuid,
+        )
+        if not tms_confirmed:
+            await self._record_tl(
+                conv,
+                "TMS_WRITE_UNCERTAIN" if action_status == "uncertain" else "TMS_WRITE_FAILED",
+                actor="system",
+                description=f"TMS opt-out {action_status}; local STOP latch active",
+                metadata={"operation_type": "opt_out", "idempotency_key": idem_key},
+                action_id=opt_action.id,
+                operation_id=op_uuid,
+            )
         await self._transition(
             conv,
             ConversationState.OPTED_OUT,
@@ -497,6 +590,12 @@ class ConversationEngine:
         conv.pending_action = None
         conv.closed_at = datetime.now(tz=timezone.utc)
         self._scrub_transient_address_pii(conv)
+        await self._record_tl(
+            conv,
+            "CONVERSATION_CLOSED_POLITELY",
+            actor="ai",
+            description="Closed conversation politely due to abusive message; no write-back",
+        )
         await self._transition(
             conv,
             ConversationState.CLOSED_POLITELY,
@@ -582,6 +681,13 @@ class ConversationEngine:
                     detected_intent="reattempt",
                     note=f"Rejected date reason={date_check.reason}",
                 )
+                await self._record_tl(
+                    conv,
+                    "DELIVERY_SLOT_REJECTED",
+                    actor="system",
+                    description=f"Rejected reattempt date ({date_check.reason})",
+                    metadata={"reason": date_check.reason},
+                )
                 tmpl_key = "sunday_rejected" if date_check.reason == "sunday" else "date_out_of_range"
                 reply = render_template(
                     tmpl_key,
@@ -623,6 +729,13 @@ class ConversationEngine:
 
         conv.pending_action = "reattempt"
         conv.pending_action_confirmed = False
+        await self._record_tl(
+            conv,
+            "DELIVERY_SLOT_VALIDATED",
+            actor="system",
+            description=f"Validated delivery slot {data['date']} ({data['slot']})",
+            metadata={"date": data["date"], "slot": data["slot"]},
+        )
         await self._transition(
             conv,
             ConversationState.AWAITING_CONFIRMATION,
@@ -679,6 +792,13 @@ class ConversationEngine:
                     detected_intent=intent,
                     note=f"Rejected pincode {pin_candidate}",
                 )
+                await self._record_tl(
+                    conv,
+                    "PINCODE_REJECTED",
+                    actor="system",
+                    description=f"Rejected invalid pincode syntax ({pin_candidate})",
+                    metadata={"pincode": pin_candidate, "reason": "syntax"},
+                )
                 reply = render_template("pincode_rejected", lang, pincode=pin_candidate)
                 sent = await self._emit_agent_message(
                     conv, reply, fallback_text=reply, language=lang, intent=intent, nlu_source="policy"
@@ -726,6 +846,13 @@ class ConversationEngine:
                     detected_intent=intent,
                     note=f"TMS rejected pincode {pin_candidate}",
                 )
+                await self._record_tl(
+                    conv,
+                    "PINCODE_REJECTED",
+                    actor="system",
+                    description=f"TMS rejected unserviceable pincode ({pin_candidate})",
+                    metadata={"pincode": pin_candidate, "serviceable": svc.serviceable, "valid": svc.valid},
+                )
                 reply = render_template("pincode_rejected", lang, pincode=pin_candidate)
                 sent = await self._emit_agent_message(
                     conv, reply, fallback_text=reply, language=lang, intent=intent, nlu_source="policy"
@@ -755,6 +882,13 @@ class ConversationEngine:
         # Mandatory confirmation BEFORE address write-back
         conv.pending_action = "address_update"
         conv.pending_action_confirmed = False
+        await self._record_tl(
+            conv,
+            "ADDRESS_VALIDATED",
+            actor="system",
+            description=f"Validated address update for pincode {data['pincode']} (street redacted)",
+            metadata={"city": conv.city, "pincode": data["pincode"], "pincode_verified": True},
+        )
         await self._transition(
             conv,
             ConversationState.AWAITING_CONFIRMATION,
@@ -848,6 +982,20 @@ class ConversationEngine:
         # Flush before TMSClient commits IN_FLIGHT so concurrent turns immediately see it claimed.
         await self._session.flush()
         shipment_id = shipment.id if shipment else None
+        await self._record_tl(
+            conv,
+            "CUSTOMER_CONFIRMED",
+            actor="customer",
+            description=f"Customer confirmed {pending}",
+            metadata={"action_type": pending},
+        )
+        await self._record_tl(
+            conv,
+            "TMS_WRITE_INITIATED",
+            actor="system",
+            description=f"Initiated TMS write for {pending}",
+            metadata={"operation_type": pending},
+        )
         payload: dict[str, Any] = {}
         try:
             if pending == "reattempt":
@@ -928,7 +1076,8 @@ class ConversationEngine:
                 raise ValueError(f"Unsupported pending action: {pending}")
 
         except TMSWriteUncertainError as exc:
-            await self._convs.record_action(
+            op_uuid = uuid.UUID(exc.operation_id) if exc.operation_id else None
+            act = await self._convs.record_action(
                 conv.id,
                 awb=conv.awb,
                 shipment_id=shipment_id,
@@ -937,6 +1086,15 @@ class ConversationEngine:
                 idempotency_key=exc.idempotency_key,
                 payload=payload,
                 error_message=str(exc),
+            )
+            await self._record_tl(
+                conv,
+                "TMS_WRITE_UNCERTAIN",
+                actor="system",
+                description=f"TMS write uncertain for {pending}; needs verification",
+                metadata={"operation_type": pending, "idempotency_key": exc.idempotency_key},
+                action_id=act.id,
+                operation_id=op_uuid,
             )
             await self._transition(
                 conv,
@@ -959,7 +1117,7 @@ class ConversationEngine:
             return [sent]
 
         except TMSError as exc:
-            await self._convs.record_action(
+            act = await self._convs.record_action(
                 conv.id,
                 awb=conv.awb,
                 shipment_id=shipment_id,
@@ -967,6 +1125,14 @@ class ConversationEngine:
                 status="failed",
                 payload=payload,
                 error_message=exc.message,
+            )
+            await self._record_tl(
+                conv,
+                "TMS_WRITE_FAILED",
+                actor="system",
+                description=f"TMS write failed for {pending} ({type(exc).__name__})",
+                metadata={"operation_type": pending, "error_type": type(exc).__name__},
+                action_id=act.id,
             )
             await self._transition(
                 conv,
@@ -989,7 +1155,9 @@ class ConversationEngine:
             return [sent]
 
         # TMS CONFIRMED! Record success, update shipment, scrub transient address PII.
-        await self._convs.record_action(
+        op_uuid = uuid.UUID(res.operation_id) if res.operation_id else None
+        payment_link_issued = bool(res.response_data.get("payment_link")) if pending == "prepaid" else False
+        act = await self._convs.record_action(
             conv.id,
             awb=conv.awb,
             shipment_id=shipment_id,
@@ -1001,6 +1169,7 @@ class ConversationEngine:
                 "http_status": res.http_status,
                 "deduplicated": res.deduplicated,
                 "verified_via_get": res.verified_via_get,
+                "payment_link_issued": payment_link_issued if pending == "prepaid" else None,
             },
             completed=True,
         )
@@ -1009,16 +1178,44 @@ class ConversationEngine:
             if pending == "address_update" and data.get("pincode"):
                 shipment.pincode = str(data["pincode"])
             if pending == "prepaid":
-                shipment.payment_mode = "prepaid"
-            await self._timeline.add_event_idempotent(
-                shipment_id=shipment.id,
-                awb=conv.awb,
-                source="conversation",
-                event_type=f"ACTION_{pending.upper()}_CONFIRMED",
-                occurred_at=datetime.now(tz=timezone.utc),
-                description=f"Confirmed {pending} via NDR Rescue",
-                metadata_sanitized={"idempotency_key": res.idempotency_key},
+                shipment.payment_mode = "PREPAID_PENDING"
+            await self._record_tl(
+                conv,
+                "TMS_WRITE_COMPLETED",
+                actor="system",
+                description=f"Confirmed {pending} via TMS",
+                metadata={
+                    "operation_type": pending,
+                    "idempotency_key": res.idempotency_key,
+                    "deduplicated": res.deduplicated,
+                    "verified_via_get": res.verified_via_get,
+                },
+                action_id=act.id,
+                operation_id=op_uuid,
             )
+            if pending == "prepaid":
+                await self._record_tl(
+                    conv,
+                    "PAYMENT_LINK_GENERATED",
+                    actor="system",
+                    description="Prepaid payment link requested via TMS ([REDACTED_URL])",
+                    metadata={
+                        "payment_link_issued": payment_link_issued,
+                        "idempotency_key": res.idempotency_key,
+                    },
+                    action_id=act.id,
+                    operation_id=op_uuid,
+                )
+            elif pending == "rto":
+                await self._record_tl(
+                    conv,
+                    "RTO_MARKED",
+                    actor="system",
+                    description="Shipment marked for RTO after customer confirmation",
+                    metadata={"idempotency_key": res.idempotency_key},
+                    action_id=act.id,
+                    operation_id=op_uuid,
+                )
 
         conv.outcome = pending
         conv.status = ConversationStatus.RESOLVED.value

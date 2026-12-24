@@ -13,7 +13,18 @@ from app.db.models.shipment import Shipment
 # Once a shipment reaches a resolved/suppressed status locally, an open NDR
 # feed poll must not regress it back to "NDR".
 _TERMINAL_OR_OPTED_OUT_STATUSES = frozenset(
-    {"opted_out", "reattempt_scheduled", "rto_requested", "rto", "closed", "delivered"}
+    {
+        "opted_out",
+        "reattempt_scheduled",
+        "address_updated",
+        "prepaid_link_sent",
+        "prepaid_pending",
+        "rto_requested",
+        "rto_confirmed",
+        "rto",
+        "closed",
+        "delivered",
+    }
 )
 
 

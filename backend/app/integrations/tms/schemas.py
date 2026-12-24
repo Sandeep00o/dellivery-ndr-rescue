@@ -44,6 +44,7 @@ class TMSNDREvent(BaseModel):
     attempt_no: int
     attempted_at: datetime
     payment_mode: str = "COD"
+    payment_link: str | None = None
     cod_amount: float | int | None = None
     customer: TMSCustomer | None = None
     address: TMSAddress | None = None
@@ -81,6 +82,7 @@ class TMSShipmentDetail(BaseModel):
     brand: str
     status: str
     payment_mode: str = "COD"
+    payment_link: str | None = None
     cod_amount: float | int | None = None
     address: TMSAddress | None = None
     next_attempt: dict[str, Any] | str | None = None
@@ -123,6 +125,7 @@ class TMSWriteResult(BaseModel):
     """Outcome wrapper for idempotent TMS write operations."""
 
     idempotency_key: str
+    operation_id: str | None = None
     operation_type: str
     awb: str
     http_status: int | None = None

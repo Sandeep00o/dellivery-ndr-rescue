@@ -11,12 +11,16 @@ _PHONE_RE = re.compile(
 )
 _BEARER_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE)
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+_URL_RE = re.compile(r"https?://[^\s\"'<>]+", re.IGNORECASE)
 
 SENSITIVE_HEADER_KEYS = frozenset(
     {"authorization", "proxy-authorization", "x-api-key", "api-key", "cookie", "set-cookie"}
 )
 _SECRET_KEYS = frozenset(
     {"tms_api_key", "api_key", "token", "secret", "password", "phone_hash_secret"}
+)
+_URL_KEYS = frozenset(
+    {"payment_link", "payment_url", "pay_url", "checkout_url", "upi_link"}
 )
 _PHONE_KEYS = frozenset(
     {
@@ -72,8 +76,9 @@ def _mask_phone_match(match: re.Match[str]) -> str:
 
 
 def redact_text(value: str) -> str:
-    """Mask bearer tokens, emails, and phone-like digit sequences in free text."""
+    """Mask bearer tokens, URLs (including payment links), emails, and phone numbers."""
     text = _BEARER_RE.sub(r"\1[REDACTED]", value)
+    text = _URL_RE.sub("[REDACTED_URL]", text)
     text = _PHONE_RE.sub(_mask_phone_match, text)
     text = _EMAIL_RE.sub("[REDACTED_EMAIL]", text)
     return text
@@ -112,6 +117,8 @@ def sanitize_for_logging(obj: Any, *, redact_names: bool = False) -> Any:
             key_lower = str(key).lower()
             if key_lower in SENSITIVE_HEADER_KEYS or key_lower in _SECRET_KEYS:
                 cleaned[key] = "[REDACTED]"
+            elif key_lower in _URL_KEYS:
+                cleaned[key] = "[REDACTED_URL]" if value is not None else None
             elif key_lower in _PHONE_KEYS:
                 cleaned[key] = mask_phone(str(value)) if value is not None else None
             elif key_lower in _ADDRESS_KEYS:
@@ -142,6 +149,8 @@ def sanitize_for_external_llm(payload: dict[str, Any]) -> dict[str, Any]:
                 key_lower = str(key).lower()
                 if key_lower in SENSITIVE_HEADER_KEYS or key_lower in _SECRET_KEYS:
                     result[key] = "[REDACTED]"
+                elif key_lower in _URL_KEYS:
+                    result[key] = "[REDACTED_URL]" if value is not None else None
                 elif key_lower in _PHONE_KEYS:
                     result[key] = mask_phone(str(value)) if value is not None else None
                 elif key_lower in _ADDRESS_KEYS:

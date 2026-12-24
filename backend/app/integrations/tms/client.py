@@ -113,7 +113,12 @@ def _address_matches(detail: TMSShipmentDetail, payload: dict[str, Any]) -> bool
 
 
 def _payment_mode_matches(detail: TMSShipmentDetail, payload: dict[str, Any]) -> bool:
-    return _norm_text(detail.payment_mode) == _norm_text(payload.get("mode", "prepaid"))
+    expected = _norm_text(payload.get("mode", "prepaid"))
+    actual = _norm_text(detail.payment_mode)
+    # Live TMS sets payment_mode="PREPAID_PENDING" (plus payment_link) on COD->prepaid conversion.
+    if expected == "prepaid":
+        return "prepaid" in actual or bool(detail.payment_link)
+    return actual == expected
 
 
 def _rto_matches(detail: TMSShipmentDetail, payload: dict[str, Any]) -> bool:  # noqa: ARG001
@@ -541,6 +546,7 @@ class TMSClient:
                     )
                     return TMSWriteResult(
                         idempotency_key=key,
+                        operation_id=str(op.id),
                         operation_type=operation_type,
                         awb=awb,
                         http_status=op.last_http_status,
@@ -626,6 +632,7 @@ class TMSClient:
 
         return TMSWriteResult(
             idempotency_key=key,
+            operation_id=str(op.id) if op is not None else None,
             operation_type=operation_type,
             awb=awb,
             http_status=status_code,
@@ -672,6 +679,7 @@ class TMSClient:
                     )
                     return TMSWriteResult(
                         idempotency_key=key,
+                        operation_id=str(op.id) if op is not None else None,
                         operation_type=operation_type,
                         awb=awb,
                         http_status=None,
@@ -702,6 +710,7 @@ class TMSClient:
             f"Write outcome uncertain for {operation_type} on {awb}; "
             "reuse the exact same idempotency key and payload to retry safely.",
             idempotency_key=key,
+            operation_id=str(op.id) if op is not None else None,
             operation_type=operation_type,
             awb=awb,
             verification_attempted=verification_attempted,

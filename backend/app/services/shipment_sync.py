@@ -199,13 +199,21 @@ class ShipmentSyncService:
 
             inserted = 0
             for entry in detail.timeline:
+                # Live TMS embeds raw line1 inside ADDRESS_UPDATED and payment URLs inside PAYMENT_LINK_SENT.
+                if entry.event == "ADDRESS_UPDATED":
+                    safe_detail = "Address updated (street redacted)"
+                elif entry.event == "PAYMENT_LINK_SENT":
+                    safe_detail = "Payment link sent ([REDACTED_URL])"
+                else:
+                    safe_detail = redact_text(entry.detail) if entry.detail else None
                 was_inserted = await self._timeline.add_event_idempotent(
                     shipment_id=shipment.id,
                     awb=detail.awb,
                     source="tms",
+                    actor="system",
                     event_type=entry.event,
                     occurred_at=entry.at,
-                    description=redact_text(entry.detail) if entry.detail else None,
+                    description=safe_detail,
                     metadata_sanitized=None,
                 )
                 if was_inserted:
