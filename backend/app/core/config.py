@@ -54,6 +54,27 @@ class Settings(BaseSettings):
         default="http://localhost:5173,http://127.0.0.1:5173",
         description="Comma-separated allowed CORS origins for the Operations Console.",
     )
+    max_request_body_bytes: int = Field(
+        default=65_536,
+        ge=1024,
+        le=1_048_576,
+        description="Maximum allowed HTTP request body size in bytes (returns 413 if exceeded).",
+    )
+    ops_rate_limit_requests: int = Field(
+        default=240,
+        ge=10,
+        description="Max requests per client IP per window on /api/ops/* endpoints.",
+    )
+    eval_rate_limit_requests: int = Field(
+        default=600,
+        ge=10,
+        description="Max requests per client IP per window on /api/eval/* endpoints.",
+    )
+    api_rate_limit_window_seconds: float = Field(
+        default=60.0,
+        gt=0,
+        description="Sliding window duration in seconds for API rate limiting.",
+    )
     tms_timeout_seconds: float = Field(default=15.0, gt=0)
     tms_max_retries: int = Field(default=4, ge=0, le=10)
     tms_retry_base_delay_seconds: float = Field(default=0.5, ge=0)

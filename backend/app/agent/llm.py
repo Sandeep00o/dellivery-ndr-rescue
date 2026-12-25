@@ -109,9 +109,14 @@ Rules:
 # ------------------------------------------------------------------
 
 _STREET_HINT_RE = re.compile(
-    r"\b(?:flat|house|plot|sector|lane|road|rd|street|st|apt|apartment|apartments|nagar|colony|extension|cross|block|floor|near|landmark)\b",
+    r"\b(?:flat|house|plot|sector|lane|road|rd|street|st|apt|apartment|apartments|nagar|colony|extension|cross|block|floor|near|landmark|residency|tower|wing|phase|enclave|layout|avenue|main|marg)\b",
     re.IGNORECASE,
 )
+_MULTILINE_ADDR_CUE_RE = re.compile(
+    r"(?:\b(?:flat|house|plot|sector|lane|road|rd|street|st|apt|tower|floor|block|cross|near|opp|opposite|behind|landmark|pincode|pin\s*code)\b|\d{3}\s*\d{3})",
+    re.IGNORECASE,
+)
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 
 def mask_message_for_llm(
@@ -119,7 +124,7 @@ def mask_message_for_llm(
     *,
     known_names: list[str] | None = None,
 ) -> str:
-    """Mask phone numbers, emails, bearer tokens, names, and street addresses before Gemini."""
+    """Mask phone numbers, emails, UPI IDs, URLs, bearer/API tokens, names, and street addresses."""
     masked = redact_text(text)
 
     if known_names:
@@ -134,12 +139,33 @@ def mask_message_for_llm(
     if parsed.landmark and len(parsed.landmark) >= 3:
         masked = masked.replace(parsed.landmark, "<LANDMARK_REDACTED>")
 
-    # Extra defense: if street keywords still co-occur with house numbers, mask numeric fragments
-    if _STREET_HINT_RE.search(masked) and "<ADDRESS_REDACTED>" not in masked:
+    # Multiline address defense: if the message spans multiple lines with address cues,
+    # redact every line that carries street/location fragments or bare pincodes so
+    # secondary lines (building, cross road, locality, state) never reach the LLM.
+    if "\n" in masked and _STREET_HINT_RE.search(text):
+        safe_lines: list[str] = []
+        for raw_line in masked.splitlines():
+            stripped_line = raw_line.strip()
+            if not stripped_line:
+                continue
+            if re.fullmatch(r"\d{3}\s*\d{3}", stripped_line):
+                safe_lines.append("<PINCODE_REDACTED>")
+            elif (
+                _MULTILINE_ADDR_CUE_RE.search(stripped_line)
+                or "," in stripped_line
+                or re.search(r"\d", stripped_line)
+            ):
+                safe_lines.append("<ADDRESS_REDACTED>")
+            else:
+                safe_lines.append(stripped_line)
+        masked = "\n".join(safe_lines)
+    elif _STREET_HINT_RE.search(masked) and "<ADDRESS_REDACTED>" not in masked:
         masked = re.sub(r"\b[A-Z]?\-?\d{1,4}(?:/\d{1,4})?\b", "<NUM>", masked)
 
     masked = re.sub(r"\*{6,}\d{2}", "<PHONE_REDACTED>", masked)
     masked = masked.replace("[REDACTED_EMAIL]", "<EMAIL_REDACTED>")
+    masked = masked.replace("[REDACTED_UPI]", "<UPI_REDACTED>")
+    masked = masked.replace("[REDACTED_URL]", "<URL_REDACTED>")
     masked = masked.replace("[REDACTED]", "<SECRET_REDACTED>")
     return masked
 
@@ -152,12 +178,13 @@ _EXPLICIT_OPT_OUT_RE = re.compile(
     r"(?:"
     r"^\s*stop\s*[.!]*\s*$|"
     r"^\s*stop\s*[.!]+(?!\s*wasting\b)|"
-    r"\bstop\s+(?:sending|messaging|messages|calling|texts?|sms|bhejna|bhejo|karo|msg)\b|"
-    r"\b(?:unsubscribe|opt[\s\-]?out|do\s+not\s+message|don'?t\s+(?:message|text|call)\s+me)\b|"
-    r"\b(?:message|messages|msg|bhejna)\s+(?:mat\s+bhejo|band\s+karo)\b|"
+    r"\bstop\s+(?:all\s+)?(?:sending|messaging|messages|calling|texts?|texting|sms|bhejna|bhejo|karo|msg)\b|"
+    r"\b(?:unsubscribe|opt[\s\-]?out|remove\s+me\s+from|do\s+not\s+(?:message|contact)|don'?t\s+(?:message|text|call|contact)\s+me)\b|"
+    r"\b(?:message|messages|msg|sms|call)\s+(?:mat\s+bhejo|mat\s+karo|band\s+karo)\b|"
+    r"\bbhejna\s+(?:mat\s+bhejo|band\s+karo)\b|"
     r"\baur\s+message\s+mat\b|"
-    r"संदेश\s+बंद|मैसेज\s+बंद|रोक\s+दो|"
-    r"செய்தி(?:களை)?\s+நிறுத்து|அனுப்பாதீர்கள்"
+    r"संदेश\s+बंद|मैसेज\s+बंद|दोबारा\s+मैसेज\s+मत|रोक\s+दो|"
+    r"செய்தி(?:களை)?\s+நிறுத்து|அனுப்பாதீர்கள்|மறுபடி\s+அனுப்பாதே|என்னை\s+தொடர்பு\s+கொள்ளாதே"
     r")",
     re.IGNORECASE,
 )
@@ -516,7 +543,22 @@ class GeminiNLUClient:
             if raw_text.startswith("```"):
                 raw_text = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text, flags=re.IGNORECASE).strip()
             data = json.loads(raw_text)
+            if not isinstance(data, dict):
+                raise ValueError("Gemini output JSON must be an object")
             parsed = IntentExtraction.model_validate({**data, "source": "gemini"})
+            if parsed.day_offset is not None and not (-30 <= parsed.day_offset <= 365):
+                logger.warning("Gemini returned out-of-range day_offset; clearing field")
+                parsed.day_offset = None
+                parsed.explicit_date = None
+            if parsed.reply_draft is not None:
+                parsed.reply_draft = _CONTROL_CHARS_RE.sub("", parsed.reply_draft).strip() or None
+            # Safety override: if the customer explicitly denied ordering, never let model output confirm.
+            if (
+                rule_result.intent == "rto"
+                and rule_result.rto_reason == "Customer says not ordered"
+                and parsed.intent in ("confirm", "reattempt", "address_update", "prepaid", "unknown")
+            ):
+                return rule_result
             if parsed.explicit_date is None and parsed.day_offset is not None:
                 parsed.explicit_date = (ref_date + timedelta(days=parsed.day_offset)).isoformat()
             return parsed

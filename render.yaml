@@ -1,0 +1,31 @@
+# Free-tier Render Blueprint for Dellivery NDR Rescue (not publicly deployed yet).
+# Set all sync:false secrets in the Render dashboard; never commit real credentials.
+services:
+  - type: web
+    name: dellivery-ndr-rescue-api
+    runtime: docker
+    rootDir: backend
+    plan: free
+    healthCheckPath: /ready
+    preDeployCommand: alembic upgrade head
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: LOG_LEVEL
+        value: INFO
+      - key: DATABASE_URL
+        sync: false
+      - key: TMS_BASE_URL
+        value: https://d2fx6o52qv8n2b.cloudfront.net
+      - key: TMS_API_KEY
+        sync: false
+      - key: OPS_API_TOKEN
+        sync: false
+      - key: PHONE_HASH_SECRET
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-helium
+      - key: CORS_ORIGINS
+        sync: false

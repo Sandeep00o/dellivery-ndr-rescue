@@ -25,8 +25,8 @@ class EvalMessage(BaseModel):
 
 
 class EvalCreateConversationRequest(BaseModel):
-    awb: str = Field(..., min_length=1)
-    tms_api_key: str = Field(..., min_length=1)
+    awb: str = Field(..., min_length=1, max_length=128)
+    tms_api_key: str = Field(..., min_length=1, max_length=512)
 
 
 class EvalCreateConversationResponse(BaseModel):
@@ -35,7 +35,7 @@ class EvalCreateConversationResponse(BaseModel):
 
 
 class EvalSendMessageRequest(BaseModel):
-    text: str = Field(..., min_length=1)
+    text: str = Field(..., min_length=1, max_length=4000)
 
 
 class EvalSendMessageResponse(BaseModel):

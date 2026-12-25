@@ -789,7 +789,7 @@ async def send_human_message(
     ok, reason = is_safe_agent_message(text, tms_confirmed=False)
     if not ok:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"Message blocked by safety policy ({reason}). Never promise refunds, discounts, free delivery, or unconfirmed TMS actions.",
         )
 

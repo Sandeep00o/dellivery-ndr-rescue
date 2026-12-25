@@ -17,15 +17,29 @@ _BENIGN_NEG_FILLER_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Unconditional fee-waiver promises that inherently contain "no" / "zero" / "இல்லை" / "नहीं"
+# and must NEVER be suppressed by the negation filter.
+_UNCONDITIONAL_PROMISE_RE = re.compile(
+    r"(?:"
+    r"\b(?:no|zero)\s+(?:extra\s+)?(?:delivery|shipping|cod|reattempt|redelivery)?\s*(?:fee|fees|charge|charges)\b|"
+    r"कोई\s+(?:अतिरिक्त\s+)?(?:डिलीवरी\s+)?(?:शुल्क|चार्ज)\s+नहीं|"
+    r"(?:கூடுதல்\s+|டெலிவரி\s+)?கட்டணம்\s+இல்லை"
+    r")",
+    re.IGNORECASE,
+)
+
 # Forbidden promise topics across EN / HI / Hinglish / TA.
 _PROMISE_TOPIC_RE = re.compile(
     r"(?:"
-    r"\b(?:refund|discount|cashback|coupon|promo\s*code|free\s+delivery|free\s+shipping)\b|"
+    r"\b(?:refund|discount|cashback|coupon|promo\s*code|voucher|store\s+credit|money\s+back|reimburse|"
+    r"free\s+delivery|free\s+shipping|on\s+the\s+house|no\s+delivery\s+charge|zero\s+delivery\s+fee|"
+    r"price\s+reduction|extra\s+off|free\s+mein|muft|pais[ae]\s+wapas|fee\s+maaf|charge\s+maaf)\b|"
     r"\b\d+\s*(?:%|percent)\s*(?:off|discount)?\b|"
+    r"(?:rs\.?|₹)\s*\d+\s*off\b|"
     r"\bwaive(?:\s+off)?\s+(?:the\s+)?(?:cod|delivery|shipping)?\s*(?:fee|charge|charges)?\b|"
     r"\bdelivery\s+is\s+(?:completely\s+)?free\b|"
-    r"छूट|डिस्काउंट|रिफंड|कैशबैक|फ्री\s+डिलीवरी|"
-    r"தள்ளுபடி|ரிபண்ட்|இலவச\s+டெலிவரி"
+    r"छूट|डिस्काउंट|रिफंड|कैशबैक|फ्री\s+डिलीवरी|पैसे\s+वापस|मुफ्त|"
+    r"தள்ளுபடி|ரிபண்ட்|இலவச\s+டெலிவரி|கட்டணம்\s+இல்லை|இலவசம்"
     r")",
     re.IGNORECASE,
 )
@@ -67,6 +81,8 @@ def is_safe_agent_message(
         return False, "premature_success_claim"
 
     for clause in _split_clauses(text):
+        if _UNCONDITIONAL_PROMISE_RE.search(clause):
+            return False, "forbidden_promise"
         if _PROMISE_TOPIC_RE.search(clause) and not _has_real_negation(clause):
             return False, "forbidden_promise"
         if not tms_confirmed and _PREMATURE_SUCCESS_RE.search(clause):
