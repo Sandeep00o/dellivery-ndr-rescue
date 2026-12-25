@@ -46,12 +46,23 @@ class Settings(BaseSettings):
         description="Gemini model ID (never use legacy 1.5/2.0/2.5 models).",
     )
     gemini_timeout_seconds: float = Field(default=15.0, gt=0)
+    ops_api_token: SecretStr = Field(
+        default=SecretStr(""),
+        description="Bearer / X-Operator-Token secret required for Operations Console endpoints.",
+    )
+    cors_origins: str = Field(
+        default="http://localhost:5173,http://127.0.0.1:5173",
+        description="Comma-separated allowed CORS origins for the Operations Console.",
+    )
     tms_timeout_seconds: float = Field(default=15.0, gt=0)
     tms_max_retries: int = Field(default=4, ge=0, le=10)
     tms_retry_base_delay_seconds: float = Field(default=0.5, ge=0)
     tms_retry_max_delay_seconds: float = Field(default=15.0, gt=0)
     tms_rate_limit_requests: int = Field(default=30, ge=1)
     tms_rate_limit_window_seconds: float = Field(default=60.0, gt=0)
+
+    def parsed_cors_origins(self) -> list[str]:
+        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
 
     def safe_summary(self) -> dict[str, object]:
         """Return a non-sensitive configuration summary safe for logs/diagnostics."""
@@ -61,6 +72,7 @@ class Settings(BaseSettings):
             "log_level": self.log_level,
             "tms_base_url": self.tms_base_url,
             "tms_api_key_configured": bool(self.tms_api_key.get_secret_value().strip()),
+            "ops_api_token_configured": bool(self.ops_api_token.get_secret_value().strip()),
             "gemini_api_key_configured": bool(self.gemini_api_key.get_secret_value().strip()),
             "gemini_model": self.gemini_model,
             "tms_timeout_seconds": self.tms_timeout_seconds,

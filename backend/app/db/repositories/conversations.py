@@ -72,6 +72,7 @@ class ConversationRepository:
         language: str | None = None,
         intent: str | None = None,
         nlu_source: str | None = None,
+        operator_id: str | None = None,
     ) -> ConversationMessage:
         max_seq_stmt = select(func.coalesce(func.max(ConversationMessage.seq_no), 0)).where(
             ConversationMessage.conversation_id == conversation_id
@@ -85,6 +86,7 @@ class ConversationRepository:
             language=language,
             intent=intent,
             nlu_source=nlu_source,
+            operator_id=operator_id,
         )
         self._session.add(msg)
         await self._session.flush()

@@ -2,8 +2,8 @@
 
 Production-quality delivery recovery platform foundation built for the **India AI Open — Round 2 (Forward Deployed Engineer)** challenge.
 
-> **Current milestone:** **M4 — Production-Grade TMS Write-Back & Shipment Timeline** complete.  
-> The Gurugram ops desk UI / takeover console and background polling scheduler are deferred to subsequent tasks.
+> **Current milestone:** **M5 — Dellivery NDR Rescue Operations Console** complete.  
+> The backend and React + TypeScript Operations Console are fully wired against PostgreSQL, including real human takeover, AI pause, operator authorization, and live updates.
 
 ## Overview
 
@@ -132,6 +132,37 @@ Interactive OpenAPI docs: `http://localhost:8000/docs`
 | `GET /api/shipments/{awb}/timeline` | Implemented | Deduplicated chronological shipment timeline with `actor`, `conversation_id`, `action_id`, and `operation_id` (PII & payment URLs redacted) |
 | `POST /api/eval/conversations` | Implemented | Starts persistent NDR conversation (`{"awb", "tms_api_key"}` -> `{"conversation_id", "messages"}`) |
 | `POST /api/eval/conversations/{id}/messages` | Implemented | Processes customer turn and awaits all TMS write-backs (`{"text"}` -> `{"messages"}`) |
+| `GET /api/ops/auth/me` | Implemented | Verifies operator token & identity (`X-Operator-Token` / `Bearer` + `X-Operator-Id`) |
+| `GET /api/ops/metrics` | Implemented | Real-time PostgreSQL KPI aggregates (`rescue_rate` & `median_resolution_minutes` null when insufficient data) |
+| `GET /api/ops/shipments` | Implemented | Filtered, sorted, paginated NDR queue (`search`, `status`, `reason`, `language`, `control_mode`, `attention_only`) |
+| `GET /api/ops/shipments/{awb}` | Implemented | PII/URL-redacted Conversation Workspace detail (messages, actions, TMS ops, timeline) |
+| `POST /api/ops/conversations/{id}/takeover` | Implemented | Exclusive human takeover (`409` on concurrent conflict or STOP opt-out); pauses AI |
+| `POST /api/ops/conversations/{id}/messages` | Implemented | Sends guardrail-checked human agent message (requires controlling operator) |
+| `POST /api/ops/conversations/{id}/handback` | Implemented | Hands conversation back to AI and logs `HUMAN_HANDBACK` on timeline |
+
+## Frontend Setup (Operations Console — M5)
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Open `http://localhost:5173`. Sign in using your operator name and the `OPS_API_TOKEN` configured in `backend/.env` (stored in tab-scoped `sessionStorage` only; never hardcoded in frontend code).
+
+To run the production TypeScript + Vite build:
+
+```bash
+cd frontend
+npm run build
+```
+
+Optional local demo seed (populates 12 pilot-based NDR workflows from `pilot-data/ndr_events.jsonl` via the real `ConversationEngine`):
+
+```bash
+cd backend
+.venv/bin/python scripts/seed_ops_demo.py
+```
 
 ## Sandbox Setup
 
@@ -168,10 +199,10 @@ cd backend
 RUN_TMS_INTEGRATION_TESTS=true .venv/bin/pytest -v tests/integration/test_tms_sandbox_live.py
 ```
 
-### Latest Verified Test Results (M4)
+### Latest Verified Test Results (M5)
 
-- **Full pytest suite (incl. live TMS sandbox):** `RUN_TMS_INTEGRATION_TESTS=true .venv/bin/pytest -v` → **`111 passed in 6.24s`** (0 failed, 0 skipped)
-  - Covers all 5 **live TMS sandbox writes** on freshly created synthetic NDRs (`POST /v1/sandbox/ndr`), exact idempotent replay (`REATTEMPT_SCHEDULED` count = 1), `payment_mode="PREPAID_PENDING"`, `RTO_CONFIRMED`, and `opted_out=True`
+- **Backend pytest suite:** `.venv/bin/pytest -v` → **`111 passed, 3 skipped in 4.14s`** (3 skipped = opt-in live TMS sandbox tests; all 3 live sandbox tests incl. all 5 writes previously passed in M4 with `RUN_TMS_INTEGRATION_TESTS=true`: `111 passed in 6.24s`)
+- **Frontend production build:** `cd frontend && npm run build` (`tsc --noEmit && vite build`) → **clean build in `264ms`** (`270.05 kB` JS, `30.70 kB` CSS)
 - **300-case benchmark (`pilot-data/sample_conversations.jsonl`):** **`300/300 (100.00%)`**, `0` guardrail violations
 - **18-case unseen paraphrased & adversarial evaluation:** **`18/18 (100.0%)`**
 - **Important disclosure:** `GEMINI_API_KEY` is **not** configured in this environment, so both conversation evaluations ran in **deterministic fallback mode (`RuleBasedNLU`)**. Live Gemini (`gemini-helium`) accuracy, latency, and cost have **not** been measured yet.
@@ -187,15 +218,15 @@ RUN_TMS_INTEGRATION_TESTS=true .venv/bin/pytest -v tests/integration/test_tms_sa
 
 - [x] Discovery summary (`docs/discovery.md`) grounded in pilot pack
 - [x] FastAPI backend foundation & structured PII/URL-safe JSON logging
-- [x] PostgreSQL models & Alembic migrations (`0001_initial_schema`, `0002_conversation_engine`, `0003_m4_shipment_timeline`)
+- [x] PostgreSQL models & Alembic migrations (`0001_initial_schema`, `0002_conversation_engine`, `0003_m4_shipment_timeline`, `0004_m5_human_takeover`)
 - [x] Async `TMSClient` with auth, pagination, rate limiting, retries, backoff, and typed exceptions
 - [x] Idempotent write engine with `Idempotency-Key`, payload fingerprinting, and lost-response state verification (verified live against TMS sandbox)
 - [x] Auditable chronological shipment timeline with actor & audit FK correlation
 - [x] Multilingual NDR conversation engine (EN, HI, Hinglish, TA) with deterministic state machine, confirmation guards, PII masking, and outbound policy guardrails
 - [x] Live `POST /api/eval/conversations` and `POST /api/eval/conversations/{id}/messages` endpoints
-- [x] 300-conversation evaluation harness & adversarial/concurrency/M4 regression tests
+- [x] 300-conversation evaluation harness & adversarial/concurrency/M4/M5 regression tests
+- [x] React + TypeScript Operations Console (`frontend/`) with live metrics, filterable queue, redacted Conversation Workspace, backend-authorized human takeover, AI pause, and hand-back
 - [ ] Live Gemini NLU benchmark (requires `GEMINI_API_KEY`)
-- [ ] NDR Desk console & human takeover UI (future task)
 - [ ] Webhook receiver + background polling scheduler (future task)
 
 ## AI Usage Disclosure

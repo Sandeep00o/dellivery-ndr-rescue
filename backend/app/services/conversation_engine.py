@@ -327,9 +327,14 @@ class ConversationEngine:
 
         brand = str((conv.collected_data or {}).get("brand") or "your")
 
-        # Global safety/compliance triggers first
+        # Global legal compliance: STOP ALWAYS overrides even active human control.
         if nlu.intent == "opt_out":
             return await self._handle_opt_out(conv, shipment, lang=lang)
+
+        # M5 Human Takeover: pause AI responses, transitions, and write-backs while human controls chat.
+        if conv.control_mode == "human":
+            await self._session.commit()
+            return []
 
         if nlu.intent == "abuse":
             return await self._handle_abuse(conv, lang=lang)
@@ -406,6 +411,9 @@ class ConversationEngine:
 
         shipment = await self._shipments.get_by_awb(conv.awb)
         if conv.opted_out or (shipment and shipment.opted_out):
+            return []
+        if conv.control_mode == "human":
+            # Pause automated reminders while a human operator owns the conversation.
             return []
         if conv.status != ConversationStatus.ACTIVE.value:
             return []

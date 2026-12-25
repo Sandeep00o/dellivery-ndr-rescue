@@ -84,6 +84,17 @@ class Conversation(TimestampMixin, Base):
     opted_out: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
+    # Human takeover control state (M5 Operations Console)
+    control_mode: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="ai", index=True
+    )
+    assigned_operator: Mapped[str | None] = mapped_column(
+        String(120), nullable=True, index=True
+    )
+    taken_over_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    handed_back_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    takeover_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
     messages: Mapped[list[ConversationMessage]] = relationship(
         back_populates="conversation",
         cascade="all, delete-orphan",
@@ -123,6 +134,7 @@ class ConversationMessage(Base):
     language: Mapped[str | None] = mapped_column(String(16), nullable=True)
     intent: Mapped[str | None] = mapped_column(String(48), nullable=True)
     nlu_source: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    operator_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
