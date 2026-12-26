@@ -25,6 +25,7 @@ export interface OpsMetrics {
   prepaid_conversions: number;
   rto_confirmed: number;
   failed_or_uncertain_writes: number;
+  attention_shipments_count?: number;
   rescue_rate: number | null;
   median_resolution_minutes: number | null;
   generated_at: string;

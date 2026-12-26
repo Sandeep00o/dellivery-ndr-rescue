@@ -63,6 +63,7 @@ class OpsMetricsResponse(BaseModel):
     prepaid_conversions: int
     rto_confirmed: int
     failed_or_uncertain_writes: int
+    attention_shipments_count: int = 0
     rescue_rate: float | None = None
     median_resolution_minutes: float | None = None
     generated_at: datetime
@@ -299,25 +300,75 @@ async def get_ops_metrics(
     closed_count = by_status.get(ConversationStatus.CLOSED.value, 0)
     active_count = by_status.get(ConversationStatus.ACTIVE.value, 0)
 
-    # Rescue rate = rescued (reattempt + address + prepaid) / total finalized conversations.
+    # Rescue rate = distinct rescued conversations (reattempt/address/prepaid) / finalized conversations.
     finalized_total = resolved_count + escalated_count + opted_out_count + closed_count
-    rescued_count = reattempts + address_corrections + prepaid
+    rescued_count = int(
+        (
+            await session.execute(
+                select(func.count(func.distinct(ConversationAction.conversation_id))).where(
+                    ConversationAction.status == "succeeded",
+                    ConversationAction.action_type.in_(("reattempt", "address_update", "prepaid")),
+                )
+            )
+        ).scalar_one()
+    )
     rescue_rate: float | None = (
         round(min(1.0, rescued_count / finalized_total) * 100.0, 1)
         if finalized_total > 0
         else None
     )
 
-    # Median resolution time in minutes from real resolved conversation timestamps.
+    # Distinct shipments needing attention (matches the exact attention_only=true queue filter).
+    latest_conv_att_sq = (
+        select(
+            Conversation.awb,
+            Conversation.status,
+            Conversation.state,
+            func.row_number()
+            .over(partition_by=Conversation.awb, order_by=Conversation.updated_at.desc())
+            .label("rn"),
+        ).subquery()
+    )
+    latest_conv_att = (
+        select(
+            latest_conv_att_sq.c.awb,
+            latest_conv_att_sq.c.status,
+            latest_conv_att_sq.c.state,
+        )
+        .where(latest_conv_att_sq.c.rn == 1)
+        .subquery()
+    )
+    failed_ops_att_sq = (
+        select(TMSOperation.awb, func.count(TMSOperation.id).label("fail_count"))
+        .where(TMSOperation.status.in_(("failed_permanent", "uncertain")))
+        .group_by(TMSOperation.awb)
+        .subquery()
+    )
+    attention_shipments_count = int(
+        (
+            await session.execute(
+                select(func.count(func.distinct(Shipment.awb)))
+                .outerjoin(latest_conv_att, latest_conv_att.c.awb == Shipment.awb)
+                .outerjoin(failed_ops_att_sq, failed_ops_att_sq.c.awb == Shipment.awb)
+                .where(
+                    (func.coalesce(failed_ops_att_sq.c.fail_count, 0) > 0)
+                    | (latest_conv_att.c.status == ConversationStatus.ESCALATED.value)
+                    | (latest_conv_att.c.state == ConversationState.WRITE_FAILED.value)
+                )
+            )
+        ).scalar_one()
+    )
+
+    # Median resolution time in minutes from valid resolved durations (>= 1.0s).
+    # Excludes missing, negative, zero, and sub-second synthetic demo durations.
+    duration_seconds = func.extract("epoch", Conversation.closed_at - Conversation.created_at)
     median_raw = (
         await session.execute(
-            select(
-                func.percentile_cont(0.5).within_group(
-                    func.extract("epoch", Conversation.closed_at - Conversation.created_at) / 60.0
-                )
-            ).where(
+            select(func.percentile_cont(0.5).within_group(duration_seconds / 60.0)).where(
                 Conversation.status == ConversationStatus.RESOLVED.value,
                 Conversation.closed_at.is_not(None),
+                Conversation.closed_at > Conversation.created_at,
+                duration_seconds >= 1.0,
             )
         )
     ).scalar_one_or_none()
@@ -337,6 +388,7 @@ async def get_ops_metrics(
         prepaid_conversions=prepaid,
         rto_confirmed=rto,
         failed_or_uncertain_writes=failed_writes,
+        attention_shipments_count=attention_shipments_count,
         rescue_rate=rescue_rate,
         median_resolution_minutes=median_minutes,
         generated_at=datetime.now(tz=timezone.utc),

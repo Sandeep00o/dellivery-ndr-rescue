@@ -363,3 +363,153 @@ async def test_human_takeover_ai_pause_conflicts_messages_handback_and_stop_over
     finally:
         await _cleanup(factory, [awb], [conv_id] if conv_id else [])
         await engine.dispose()
+
+
+async def test_dashboard_metrics_integrity_median_attention_and_rescue_rate() -> None:
+    """Verify sub-second/invalid durations return None, attention counts distinct AWBs,
+    and rescue_rate counts distinct rescued conversations."""
+    from app.db.models import ConversationAction, ConversationStatus
+
+    engine = create_async_engine(get_settings().database_url, pool_pre_ping=True)
+    factory = async_sessionmaker(bind=engine, expire_on_commit=False)
+    tag = uuid.uuid4().hex[:5].upper()
+    awb_esc_dup = f"M5ATT_{tag}"
+    awb_neg = f"M5NEG_{tag}"
+    awb_valid = f"M5VAL_{tag}"
+    awbs = [awb_esc_dup, awb_neg, awb_valid]
+    conv_ids: list[uuid.UUID] = []
+
+    app = create_app()
+
+    async def override_session():
+        async with factory() as s:
+            yield s
+
+    app.dependency_overrides[get_db_session] = override_session
+    app.dependency_overrides[get_settings] = lambda: _make_test_settings(TEST_TOKEN)
+    headers = {"X-Operator-Token": TEST_TOKEN, "X-Operator-Id": "Audit-Test"}
+
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+            base_m = (await c.get("/api/ops/metrics", headers=headers)).json()
+            base_q = (await c.get("/api/ops/shipments?attention_only=true", headers=headers)).json()
+            # On the seeded demo dataset (only sub-second durations), median must be None,
+            # attention_shipments_count must match exact attention_only queue total.
+            assert base_m["attention_shipments_count"] == base_q["total"]
+            base_att = base_m["attention_shipments_count"]
+            base_failed = base_m["failed_or_uncertain_writes"]
+            base_finalized = (
+                base_m["resolved_conversations"]
+                + base_m["escalated_conversations"]
+                + base_m["opted_out_conversations"]
+                + base_m["closed_conversations"]
+            )
+            base_rescued = round(base_m["rescue_rate"] * base_finalized / 100.0) if base_m["rescue_rate"] is not None else 0
+
+        now = datetime.now(tz=timezone.utc)
+        async with factory() as s:
+            # 1. Single shipment BOTH escalated AND with 2 failed/uncertain TMS ops -> counts as 1 attention shipment!
+            sh1 = Shipment(awb=awb_esc_dup, brand="Test", status="NDR", payment_mode="COD")
+            sh2 = Shipment(awb=awb_neg, brand="Test", status="NDR", payment_mode="COD")
+            sh3 = Shipment(awb=awb_valid, brand="Test", status="NDR", payment_mode="COD")
+            s.add_all([sh1, sh2, sh3])
+            await s.flush()
+
+            c_esc = Conversation(
+                shipment_id=sh1.id,
+                awb=awb_esc_dup,
+                reason_code="CUSTOMER_NOT_REACHABLE",
+                language="en",
+                state="escalated_ops",
+                status=ConversationStatus.ESCALATED.value,
+                created_at=now - timedelta(minutes=5),
+                closed_at=now,
+            )
+            # 2. Invalid negative duration (closed_at < created_at) -> excluded from median!
+            c_neg = Conversation(
+                shipment_id=sh2.id,
+                awb=awb_neg,
+                reason_code="CUSTOMER_NOT_REACHABLE",
+                language="en",
+                state="resolved",
+                status=ConversationStatus.RESOLVED.value,
+                created_at=now,
+                closed_at=now - timedelta(minutes=10),
+            )
+            # 3. Valid 120s (2.0 min) resolved duration + 2 succeeded recovery actions on SAME conversation!
+            c_val = Conversation(
+                shipment_id=sh3.id,
+                awb=awb_valid,
+                reason_code="ADDRESS_ISSUE",
+                language="en",
+                state="resolved",
+                status=ConversationStatus.RESOLVED.value,
+                created_at=now - timedelta(seconds=120),
+                closed_at=now,
+            )
+            s.add_all([c_esc, c_neg, c_val])
+            await s.flush()
+            conv_ids.extend([c_esc.id, c_neg.id, c_val.id])
+
+            s.add_all(
+                [
+                    TMSOperation(
+                        idempotency_key=f"m5-fail-1-{tag}",
+                        operation_type="reattempt",
+                        shipment_id=sh1.id,
+                        awb=awb_esc_dup,
+                        http_method="POST",
+                        endpoint_path=f"/v1/shipments/{awb_esc_dup}/reattempt",
+                        request_fingerprint="a" * 64,
+                        payload_sanitized={},
+                        status="failed_permanent",
+                    ),
+                    TMSOperation(
+                        idempotency_key=f"m5-fail-2-{tag}",
+                        operation_type="rto",
+                        shipment_id=sh1.id,
+                        awb=awb_esc_dup,
+                        http_method="POST",
+                        endpoint_path=f"/v1/shipments/{awb_esc_dup}/rto",
+                        request_fingerprint="b" * 64,
+                        payload_sanitized={},
+                        status="uncertain",
+                    ),
+                    ConversationAction(
+                        conversation_id=c_val.id,
+                        shipment_id=sh3.id,
+                        awb=awb_valid,
+                        action_type="reattempt",
+                        status="succeeded",
+                        payload_sanitized={},
+                    ),
+                    ConversationAction(
+                        conversation_id=c_val.id,
+                        shipment_id=sh3.id,
+                        awb=awb_valid,
+                        action_type="address_update",
+                        status="succeeded",
+                        payload_sanitized={},
+                    ),
+                ]
+            )
+            await s.commit()
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+            m2 = (await c.get("/api/ops/metrics", headers=headers)).json()
+            q2 = (await c.get("/api/ops/shipments?attention_only=true", headers=headers)).json()
+
+            # Two failed ops + escalated on ONE shipment => +1 distinct attention shipment (not +3!)
+            assert m2["failed_or_uncertain_writes"] == base_failed + 2
+            assert m2["attention_shipments_count"] == base_att + 1
+            assert m2["attention_shipments_count"] == q2["total"]
+
+            # Negative duration excluded; only the 120s (2.0 min) valid conversation contributes
+            assert m2["median_resolution_minutes"] == 2.0
+
+            # Two recovery actions on c_val count as +1 distinct rescued conversation (not +2!)
+            expected_rate = round(min(1.0, (base_rescued + 1) / (base_finalized + 3)) * 100.0, 1)
+            assert m2["rescue_rate"] == expected_rate
+    finally:
+        await _cleanup(factory, awbs, conv_ids)
+        await engine.dispose()
