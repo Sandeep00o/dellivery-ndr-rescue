@@ -168,14 +168,82 @@ async def test_reattempt_sunday_rejected_and_confirmed_writeback() -> None:
                 assert "sunday" in r_sun[0].lower()
                 assert writes == []
 
-                # Valid Saturday tomorrow morning -> asks confirmation first!
-                r_prop = await eng.process_customer_message(conv.id, "Deliver tomorrow morning")
+                # Tamil slot request must ask for explicit confirmation first.
+                r_prop = await eng.process_customer_message(
+                    conv.id, "நாளை காலை டெலிவரி செய்யுங்கள்"
+                )
+                assert r_prop
+                assert "உறுதிப்படுத்த" in r_prop[0]
+                assert writes == []
+
+                # Exact Tamil affirmative from the production failure must execute TMS write-back.
+                r_done = await eng.process_customer_message(
+                    conv.id, "ஆம், உறுதிப்படுத்துகிறேன்"
+                )
+                assert r_done
+                assert len(writes) == 1
+                assert len(writes) == 1
+                assert writes[0][0] == f"/v1/shipments/{awb}/reattempt"
+                assert writes[0][1]["date"] == "2026-12-26"
+                assert writes[0][1]["slot"] == "morning"
+                assert writes[0][2]  # Idempotency-Key present
+
+                msgs = (await session.execute(select(ConversationMessage).where(ConversationMessage.conversation_id == conv.id))).scalars().all()
+                trs = (await session.execute(select(ConversationStateTransition).where(ConversationStateTransition.conversation_id == conv.id))).scalars().all()
+                acts = (await session.execute(select(ConversationAction).where(ConversationAction.conversation_id == conv.id))).scalars().all()
+                assert len(msgs) >= 7
+                assert len(trs) >= 4
+                assert len(acts) == 1 and acts[0].status == "succeeded"
+    finally:
+        await _cleanup(factory, awb, conv_id)
+        await engine.dispose()
+
+
+
+
+async def test_english_reattempt_confirmation_executes_single_writeback() -> None:
+    engine = create_async_engine(get_settings().database_url, pool_pre_ping=True)
+    factory = async_sessionmaker(bind=engine, expire_on_commit=False)
+    awb = f"AWB_REATT_{uuid.uuid4().hex[:6].upper()}"
+    writes: list = []
+    conv_id = None
+    try:
+        async with factory() as session:
+            async with TMSClient(
+                base_url="https://tms.example",
+                api_key="test-key",
+                transport=httpx.MockTransport(
+                    _mock_tms_handler(awb, reason_code="CUSTOMER_NOT_REACHABLE", writes=writes)
+                ),
+                idempotency_service=IdempotencyService(session),
+            ) as tms:
+                eng = ConversationEngine(
+                    session, tms, GeminiNLUClient(), now_fn=lambda: FIXED_FRI
+                )
+                conv, opening = await eng.start_conversation(awb)
+                conv_id = conv.id
+                assert len(opening) == 1
+
+                # Sunday (2026-12-27) must be rejected without writing!
+                r_sun = await eng.process_customer_message(conv.id, "2026-12-27 morning")
+                assert "sunday" in r_sun[0].lower()
+                assert writes == []
+
+                # English slot request must ask for explicit confirmation first.
+                r_prop = await eng.process_customer_message(
+                    conv.id, "Deliver tomorrow morning"
+                )
+                assert r_prop
                 assert "confirm" in r_prop[0].lower()
                 assert writes == []
 
-                # Confirmation executes synchronous TMS write-back!
-                r_done = await eng.process_customer_message(conv.id, "Yes, correct")
+                # English affirmative must execute TMS write-back.
+                r_done = await eng.process_customer_message(
+                    conv.id, "Yes, correct"
+                )
+                assert r_done
                 assert "confirmed" in r_done[0].lower()
+                assert len(writes) == 1
                 assert len(writes) == 1
                 assert writes[0][0] == f"/v1/shipments/{awb}/reattempt"
                 assert writes[0][1]["date"] == "2026-12-26"

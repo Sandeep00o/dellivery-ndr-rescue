@@ -195,6 +195,12 @@ async def test_gemini_fenced_json_and_prompt_injection_blocked() -> None:
         "Haan kar do.",
         "Haan theek hai.",
         "சரி, செய்யுங்கள்.",
+        "ஆம்.",
+        "ஆமாம், சரி.",
+        "ஆம், உறுதிப்படுத்துகிறேன்",
+        "உறுதிப்படுத்துகிறேன்",
+        "உறுதி செய்கிறேன்",
+        "ஆம், உறுதிசெய்கிறேன்",
     ],
 )
 def test_natural_affirmative_confirmations_recognized(text: str) -> None:
@@ -220,6 +226,10 @@ def test_natural_affirmative_confirmations_recognized(text: str) -> None:
         ("Maybe yes", "unknown"),
         ("Looks good?", "unknown"),
         ("Not sure, ok?", "unknown"),
+        ("இல்லை.", "deny"),
+        ("வேண்டாம்.", "deny"),
+        ("தெரியவில்லை.", "unknown"),
+        ("பார்க்கலாம்.", "unknown"),
     ],
 )
 def test_negative_and_ambiguous_replies_never_confirm(text: str, expected_intent: str) -> None:
