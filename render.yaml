@@ -2,7 +2,7 @@
 services:
   - type: web
     name: dellivery-ndr-rescue-api
-    runtime: static
+    runtime: docker
     rootDir: backend
     plan: free
     healthCheckPath: /ready
