@@ -1,13 +1,12 @@
-# Free-tier Render Blueprint for Dellivery NDR Rescue (not publicly deployed yet).
-# Set all sync:false secrets in the Render dashboard; never commit real credentials.
+
 services:
   - type: web
     name: dellivery-ndr-rescue-api
-    runtime: docker
+    runtime: static
     rootDir: backend
     plan: free
     healthCheckPath: /ready
-    preDeployCommand: alembic upgrade head
+    dockerCommand: "sh -c 'alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-10000}'"
     envVars:
       - key: APP_ENV
         value: production
@@ -29,3 +28,17 @@ services:
         value: gemini-helium
       - key: CORS_ORIGINS
         sync: false
+
+  - type: web
+    name: dellivery-ndr-rescue-frontend
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: ./dist
+    envVars:
+      - key: VITE_API_BASE_URL
+        sync: false
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
