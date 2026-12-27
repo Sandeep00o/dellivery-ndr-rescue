@@ -6,7 +6,6 @@ services:
     rootDir: backend
     plan: free
     healthCheckPath: /ready
-    dockerCommand: "sh -c 'alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-10000}'"
     envVars:
       - key: APP_ENV
         value: production
